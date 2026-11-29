@@ -148,7 +148,28 @@ namespace {
     constexpr int STAGE_MAX_STAGES = 24;
     constexpr int CUSTOM_STAGE_LIMIT = 4;
     constexpr int CUSTOM_TICKS_MIN = 1;
-    constexpr int CUSTOM_TICKS_MAX = 240;
+    constexpr int CUSTOM_TICKS_DEFAULT_MAX = 240;
+    constexpr int CUSTOM_TICKS_HARD_MAX = 99999;
+    int g_customTicksMax = CUSTOM_TICKS_DEFAULT_MAX;
+    bool g_customTicksMaxLoaded = false;
+
+    int customTicksMax() {
+        if (!g_customTicksMaxLoaded) {
+            g_customTicksMaxLoaded = true;
+            g_customTicksMax = std::clamp(
+                Mod::get()->getSavedValue<int>("custom-ticks-max", CUSTOM_TICKS_DEFAULT_MAX),
+                CUSTOM_TICKS_MIN, CUSTOM_TICKS_HARD_MAX
+            );
+        }
+        return g_customTicksMax;
+    }
+
+    void setCustomTicksMax(int value) {
+        g_customTicksMax = std::clamp(value, CUSTOM_TICKS_MIN, CUSTOM_TICKS_HARD_MAX);
+        g_customTicksMaxLoaded = true;
+        Mod::get()->setSavedValue<int>("custom-ticks-max", g_customTicksMax);
+        (void)Mod::get()->saveData();
+    }
     constexpr int CUSTOM_TICKS_SAFE = 120;
     constexpr int MODE_TICK_COUNT = 8;
     char const* const MODE_TICK_NAMES[MODE_TICK_COUNT] = {
@@ -164,7 +185,7 @@ namespace {
     bool g_customStagesLoaded = false;
 
     int clampCustomTicks(int value) {
-        return std::clamp(value, CUSTOM_TICKS_MIN, CUSTOM_TICKS_MAX);
+        return std::clamp(value, CUSTOM_TICKS_MIN, customTicksMax());
     }
 
     void showHighTicksPopup() {
@@ -240,7 +261,7 @@ namespace {
     bool g_modeTicksLoaded = false;
 
     int clampModeTicks(int value) {
-        return std::clamp(value, 0, CUSTOM_TICKS_MAX);
+        return std::clamp(value, 0, customTicksMax());
     }
 
     void loadModeTicks() {
@@ -3695,6 +3716,8 @@ finally {
         float m_barShown[2] = { -1.f, -1.f };
         float m_barTarget[2] = { 0.f, 0.f };
         TextInput* m_tickInputs[2] = {};
+        TextInput* m_tickLimitInput = nullptr;
+        bool m_suppressTickLimitInput = false;
         int m_editingRow = -1;
         bool m_suppressTickInput = false;
         bool m_draggingSlider = false;
@@ -3913,6 +3936,8 @@ finally {
         for (int index = 0; index < 8; ++index) { m_tickBtnLabels[index] = nullptr; }
         for (int index = 0; index < 2; ++index) { m_tickValueLabels[index] = nullptr; }
         for (int index = 0; index < 2; ++index) { m_tickInputs[index] = nullptr; }
+        m_tickLimitInput = nullptr;
+        m_suppressTickLimitInput = false;
         m_tutorialLayer = nullptr;
         m_tutShade = nullptr;
         m_tutFx = nullptr;
@@ -4278,12 +4303,45 @@ finally {
             m_modeTicksPane->addChild(header, 2);
             m_modeTicksHeaderLabel = header;
         }
-        if (auto* hint = makeLabel("top row -5 / +5, bottom row - / +, tap the tile for auto", false, 0.58f, faintTextColor())) {
-            fitLabelToWidth(hint, CONTENT_WIDTH - 44.f);
+        if (auto* hint = makeLabel("top row -5 / +5, bottom row - / +, tap tile for auto", false, 0.58f, faintTextColor())) {
+            fitLabelToWidth(hint, CONTENT_WIDTH - 150.f);
             hint->setAnchorPoint(CCPoint(0.f, 0.5f));
             hint->setPosition(CCPoint(LOG_X + 22.f, MODE_TICKS_HINT_Y));
             m_modeTicksPane->addChild(hint, 2);
             m_modeTicksHintLabel = hint;
+        }
+        if (auto* maxLabel = makeLabel("max", false, 0.56f, softTextColor())) {
+            maxLabel->setPosition(CCPoint(CONTENT_RIGHT - 104.f, MODE_TICKS_HINT_Y));
+            m_modeTicksPane->addChild(maxLabel, 2);
+        }
+        if (auto* maxInput = TextInput::create(68.f, "ticks")) {
+            maxInput->setFilter("0123456789");
+            maxInput->setMaxCharCount(5);
+            maxInput->setPosition(CCPoint(CONTENT_RIGHT - 52.f, MODE_TICKS_HINT_Y));
+            maxInput->setString(fmt::format("{}", customTicksMax()));
+            maxInput->setCallback([this](std::string const& text) {
+                if (m_suppressTickLimitInput || text.empty()) return;
+                int parsed = std::atoi(text.c_str());
+                if (parsed < CUSTOM_TICKS_MIN) parsed = CUSTOM_TICKS_MIN;
+                setCustomTicksMax(parsed);
+                loadCustomStages();
+                for (auto& stage : g_customStages) {
+                    stage.ticksAll = clampCustomTicks(stage.ticksAll);
+                    stage.ticksWave = clampCustomTicks(stage.ticksWave);
+                }
+                saveCustomStages();
+                loadModeTicks();
+                for (int i = 0; i < MODE_TICK_COUNT; ++i) g_modeTicks[i] = clampModeTicks(g_modeTicks[i]);
+                saveModeTicks();
+                if (m_tickLimitInput) {
+                    m_suppressTickLimitInput = true;
+                    m_tickLimitInput->setString(fmt::format("{}", customTicksMax()));
+                    m_suppressTickLimitInput = false;
+                }
+                refresh();
+            });
+            m_modeTicksPane->addChild(maxInput, 3);
+            m_tickLimitInput = maxInput;
         }
 
         {
@@ -4937,7 +4995,7 @@ finally {
 
             int shownAll = state.isEnabled ? state.ticksAllModes : 0;
             int shownWave = state.isEnabled ? state.ticksWaveMode : 0;
-            int barMax = isCustomSelected ? CUSTOM_TICKS_MAX : std::max({ 40, shownAll, shownWave });
+            int barMax = isCustomSelected ? customTicksMax() : std::max({ 40, shownAll, shownWave });
 
             float const barHeight = 8.f;
             m_barTarget[0] = static_cast<float>(shownAll);
@@ -4961,7 +5019,7 @@ finally {
                     float ratio = std::clamp(ticks / static_cast<float>(barMax), 0.03f, 1.f);
                     if (isCustomSelected) {
                         ratio = std::clamp(
-                            (ticks - static_cast<float>(CUSTOM_TICKS_MIN)) / static_cast<float>(CUSTOM_TICKS_MAX - CUSTOM_TICKS_MIN),
+                            (ticks - static_cast<float>(CUSTOM_TICKS_MIN)) / static_cast<float>(customTicksMax() - CUSTOM_TICKS_MIN),
                             0.f, 1.f
                         );
                     }
@@ -5060,7 +5118,7 @@ finally {
                     if (!isCustomSelected) {
                         continue;
                     }
-                    bool atLimit = (which < 2) ? ticks <= CUSTOM_TICKS_MIN : ticks >= CUSTOM_TICKS_MAX;
+                    bool atLimit = (which < 2) ? ticks <= CUSTOM_TICKS_MIN : ticks >= customTicksMax();
                     drawCurvedRect(
                         m_stageTrack,
                         tickButtonRect(row, which),
@@ -5133,7 +5191,7 @@ finally {
                     m_stageTimingLabels[2]->setString(fmt::format("warning: over {} ticks may lag or work worse than {}", CUSTOM_TICKS_SAFE, CUSTOM_TICKS_SAFE).c_str());
                 }
                 else if (isCustomSelected) {
-                    m_stageTimingLabels[2]->setString(fmt::format("tune each delay with -5 / -1 / +1 / +5, up to {} ticks", CUSTOM_TICKS_MAX).c_str());
+                    m_stageTimingLabels[2]->setString(fmt::format("tune each delay with -5 / -1 / +1 / +5, up to {} ticks", customTicksMax()).c_str());
                 }
                 else if (canAddCustom) {
                     m_stageTimingLabels[2]->setString("tap + custom to make an editable copy of this stage");
@@ -6292,7 +6350,7 @@ finally {
         }
         int raw = std::atoi(text.c_str());
         int value = clampCustomTicks(raw);
-        if (raw > CUSTOM_TICKS_MAX && m_tickInputs[row]) {
+        if (raw > customTicksMax() && m_tickInputs[row]) {
             m_suppressTickInput = true;
             m_tickInputs[row]->setString(fmt::format("{}", value));
             m_suppressTickInput = false;
@@ -6318,7 +6376,7 @@ finally {
         }
         float ratio = std::clamp((x - STAGE_BAR_X) / STAGE_BAR_WIDTH, 0.f, 1.f);
         int value = clampCustomTicks(static_cast<int>(std::lround(
-            static_cast<float>(CUSTOM_TICKS_MIN) + ratio * static_cast<float>(CUSTOM_TICKS_MAX - CUSTOM_TICKS_MIN)
+            static_cast<float>(CUSTOM_TICKS_MIN) + ratio * static_cast<float>(customTicksMax() - CUSTOM_TICKS_MIN)
         )));
         int& ticks = m_sliderRow == 0 ? custom->ticksAll : custom->ticksWave;
         if (ticks == value) {

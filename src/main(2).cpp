@@ -1824,7 +1824,7 @@ finally {
         say("downloading update from {} (target v{})", assetUrl, latestVersion);
 
         auto request = web::WebRequest();
-        request.timeout(asp::Duration::fromSecs(120));
+        request.timeout(std::chrono::seconds(120));
         request.onProgress([](web::WebProgress const& progress) {
             size_t downloaded = progress.downloaded();
             size_t total = progress.downloadTotal();
@@ -3551,7 +3551,7 @@ finally {
         void ccTouchEnded(CCTouch* touch, CCEvent* event) override;
         void ccTouchCancelled(CCTouch* touch, CCEvent* event) override;
         void registerWithTouchDispatcher() override;
-        bool scrollWheel(float y, float x) override;
+        void scrollWheel(float y, float x) override;
 
     private:
         enum class HitTarget {
@@ -5551,13 +5551,13 @@ finally {
         CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -1000, true);
     }
 
-    bool AfterflowOverlay::scrollWheel(float y, float) {
+    void AfterflowOverlay::scrollWheel(float y, float) {
         if (!m_isOpen || !m_deck || m_tutorialStep >= 0 || m_creditsLayer) {
-            return false;
+            return;
         }
         float const steps = std::clamp(y, -3.f, 3.f);
         if (steps == 0.f) {
-            return false;
+            return;
         }
         CCPoint const mouse = geode::cocos::getMousePos();
         CCPoint const deckPoint = m_deck->convertToNodeSpace(mouse);
@@ -5566,16 +5566,14 @@ finally {
             if (!overDeck || logViewListRect().containsPoint(deckPoint)) {
                 m_logViewScroll += steps;
                 refresh();
-                return true;
             }
-            return false;
+            return;
         }
         if (overDeck && m_activeTab != 0) {
-            return false;
+            return;
         }
         m_logScroll += steps;
         refresh();
-        return true;
     }
 
     bool AfterflowOverlay::ccTouchBegan(CCTouch* touch, CCEvent*) {
@@ -6332,7 +6330,7 @@ finally {
 
     void AfterflowOverlay::endTickEdit() {
         if (m_editingRow >= 0 && m_editingRow < 2 && m_tickInputs[m_editingRow]) {
-            m_tickInputs[m_editingRow]->unfocus();
+            m_tickInputs[m_editingRow]->defocus();
         }
         m_editingRow = -1;
     }
@@ -6984,9 +6982,7 @@ finally {
         if (!clear) {
             bindings.push_back(keybind);
         }
-        if (auto setting = geode::cast::typeinfo_pointer_cast<KeybindSettingV3>(Mod::get()->getSetting(settingName))) {
-            setting->setValue(bindings);
-        }
+        Mod::get()->setSettingValue<std::vector<Keybind>>(settingName, bindings);
         (void)Mod::get()->saveData();
         if (clear) {
             say("{} key cleared", stageTitle);
@@ -7357,6 +7353,8 @@ finally {
         ghostPlayer->m_affectedByForces = realPlayer->m_affectedByForces;
         ghostPlayer->m_stateBoostX = realPlayer->m_stateBoostX;
         ghostPlayer->m_stateBoostY = realPlayer->m_stateBoostY;
+        ghostPlayer->m_stateNoStickX = realPlayer->m_stateNoStickX;
+        ghostPlayer->m_stateNoStickY = realPlayer->m_stateNoStickY;
         ghostPlayer->m_stateHitHead = realPlayer->m_stateHitHead;
         ghostPlayer->m_stateFlipGravity = realPlayer->m_stateFlipGravity;
         ghostPlayer->m_stateNoAutoJump = realPlayer->m_stateNoAutoJump;
@@ -8732,8 +8730,8 @@ class $modify(BufPlayLayer, PlayLayer) {
         forgetPress();
     }
 
-    bool init(GJGameLevel* gameLevel, bool dontCreateObjects) {
-        if (!PlayLayer::init(gameLevel, dontCreateObjects)) {
+    bool init(GJGameLevel* gameLevel, bool useReplayData, bool skipObjectCreation) {
+        if (!PlayLayer::init(gameLevel, useReplayData, skipObjectCreation)) {
             return false;
         }
         g_inEditor = false;
@@ -9164,7 +9162,7 @@ class $modify(BufEffectGameObject, EffectGameObject) {
         (void)self.setHookPriority("EffectGameObject::triggerObject", MOD_HOOK_PRIORITY);
     }
 
-    void triggerObject(GJBaseGameLayer* gameLayer, int uniqueId, std::vector<int> const* remapKeyVector) {
+    void triggerObject(GJBaseGameLayer* gameLayer, int uniqueId, gd::vector<int> const* remapKeyVector) {
         if (state.isSimulating) {
             return;
         }
@@ -9339,12 +9337,10 @@ class $modify(BufPlayerObject, PlayerObject) {
         PlayerObject::playerDestroyed(suppressEffects);
     }
 
-#ifndef GEODE_IS_IOS
-    // the 2.2091 ios bindings have no address for this, so it cannot be hooked there
+    // The 2.2081 bindings include the iOS address for this hook.
     void playCompleteEffect(bool suppressEffects, bool isInstant) {
         if (!ghostEffect()) PlayerObject::playCompleteEffect(suppressEffects, isInstant);
     }
-#endif
 
     void ringJump(RingObject* ringObject, bool skipCollisionCheck) {
         if (state.isSimulating) {
@@ -9422,12 +9418,12 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
         return GJBaseGameLayer::canBeActivatedByPlayer(playerObject, effectObject);
     }
 
-    void collisionCheckObjects(PlayerObject* playerObject, std::vector<GameObject*>* gameObjects, int gameObjectCount, float deltaTime) {
+    void collisionCheckObjects(PlayerObject* playerObject, gd::vector<GameObject*>* gameObjects, int gameObjectCount, float deltaTime) {
         if (!state.isSimulating) {
             GJBaseGameLayer::collisionCheckObjects(playerObject, gameObjects, gameObjectCount, deltaTime);
             return;
         }
-        static std::vector<GameObject*> relevantObjects;
+        static gd::vector<GameObject*> relevantObjects;
         relevantObjects.clear();
         if (static_cast<int>(relevantObjects.capacity()) < gameObjectCount) {
             relevantObjects.reserve(gameObjectCount);
@@ -9584,7 +9580,7 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::gameEventTriggered(gameEvent, materialId, playerId);
     }
 
-    void toggleGroupTriggered(int groupId, bool shouldActivate, std::vector<int> const& remapKeyVector, int triggerId, int controlId) {
+    void toggleGroupTriggered(int groupId, bool shouldActivate, gd::vector<int> const& remapKeyVector, int triggerId, int controlId) {
         if (state.isSimulating) {
 
             if (!shouldActivate) {
@@ -9599,7 +9595,7 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::toggleGroupTriggered(groupId, shouldActivate, remapKeyVector, triggerId, controlId);
     }
 
-    void spawnGroup(int groupId, bool isOrdered, double delaySeconds, std::vector<int> const& remapKeyVector, int triggerId, int controlId) {
+    void spawnGroup(int groupId, bool isOrdered, double delaySeconds, gd::vector<int> const& remapKeyVector, int triggerId, int controlId) {
         if (state.isSimulating) {
             return;
         }
@@ -9634,7 +9630,7 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::activateItemEditTrigger(itemTrigger);
     }
 
-    void activateItemCompareTrigger(ItemTriggerGameObject* itemTrigger, std::vector<int> const& remapKeyVector) {
+    void activateItemCompareTrigger(ItemTriggerGameObject* itemTrigger, gd::vector<int> const& remapKeyVector) {
         if (state.isSimulating) {
             return;
         }
